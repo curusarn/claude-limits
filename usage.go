@@ -251,9 +251,10 @@ type AccountResult struct {
 	RetryAt     *time.Time     `json:"retry_at,omitempty"`
 	Cached      bool           `json:"cached"`
 	Err         string         `json:"error,omitempty"`
-	Active      bool           `json:"active"`        // the login this machine holds right now (read live)
-	Dir         string         `json:"dir,omitempty"` // placed in this CLAUDE_CONFIG_DIR (read live, never refreshed)
-	Unadded     bool           `json:"unadded"`       // the current login, not yet `add`ed (display-only)
+	Active      bool           `json:"active"`                // the login this machine holds right now (read live)
+	Dir         string         `json:"dir,omitempty"`         // placed in this CLAUDE_CONFIG_DIR (read live, never refreshed)
+	Unadded     bool           `json:"unadded"`               // the current login, not yet `add`ed (display-only)
+	NeedsLogin  bool           `json:"needs_login,omitempty"` // its stored login is gone: only a browser login (login --email) brings it back
 	Limits      []UsageLimit   `json:"limits,omitempty"`
 	ExtraUsage  *ExtraUsage    `json:"extra_usage,omitempty"`
 	Raw         *UsageResponse `json:"-"`
@@ -280,6 +281,7 @@ func collect(acc Account, cur localLogin, fresh bool) AccountResult {
 	creds, live, err := getCreds(acc, cur)
 	if err != nil {
 		res.Err = err.Error()
+		res.NeedsLogin = errors.Is(err, errNeedsLogin)
 		res.applyStaleCache(acc.Email) // only under a verified email; no-op when unresolved
 		return res
 	}
@@ -315,6 +317,7 @@ func collect(acc Account, cur localLogin, fresh bool) AccountResult {
 			res.rateLimited(recordRateLimit(email, he.retryAfter).Until)
 		} else {
 			res.Err = err.Error()
+			res.NeedsLogin = errors.Is(err, errNeedsLogin)
 		}
 		res.applyStaleCache(email)
 		return res
@@ -332,7 +335,10 @@ func fetchUsageActive(acc Account, creds *Creds, active bool) (*UsageResponse, [
 	u, raw, err := fetchUsage(creds.AccessToken)
 	if err != nil && isHTTPStatus(err, 401) && !active && creds.RefreshToken != "" {
 		if rerr := refreshCreds(creds); rerr != nil {
-			return nil, nil, fmt.Errorf("%v; refresh also failed: %v - dormant token lapsed; switch Claude Code to this account and run `claude-limits add`", err, rerr)
+			if refreshRejected(rerr) {
+				return nil, nil, needsLogin(acc.Email, fmt.Sprintf("%v; refresh also failed: %v - dormant token lapsed", err, rerr))
+			}
+			return nil, nil, fmt.Errorf("%v; refresh also failed: %v", err, rerr)
 		}
 		if werr := writeStoredCreds(acc.key(), creds); werr != nil {
 			return nil, nil, fmt.Errorf("CRITICAL: token rotated but could not be saved: %w", werr)

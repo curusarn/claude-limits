@@ -81,7 +81,9 @@ func cmdLogin(args []string) int {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
 	manual := fs.Bool("manual", false, "paste the code by hand instead of catching it on a local callback server (for headless/SSH)")
 	console := fs.Bool("console", false, "log into an Anthropic Console (API/billing) account instead of a Claude subscription")
+	emailFlag := fs.String("email", "", "sign in again as this account: fills in the email on the login page (as `claude auth login --email` does), and refuses a login as anyone else")
 	fs.Parse(args)
+	want := strings.TrimSpace(*emailFlag)
 
 	accs, err := loadAccounts()
 	if err != nil {
@@ -96,9 +98,9 @@ func cmdLogin(args []string) int {
 
 	var creds *Creds
 	if *manual {
-		creds, err = oauthLoginManual(authBase)
+		creds, err = oauthLoginManual(authBase, want)
 	} else {
-		creds, err = oauthLoginLoopback(authBase)
+		creds, err = oauthLoginLoopback(authBase, want)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -116,21 +118,28 @@ func cmdLogin(args []string) int {
 	// The token response carries no subscription/tier, so fetch the profile (the
 	// same call Claude Code makes after login) to fill them - that's what shows
 	// the "(max 20x)" label. Best-effort for the tier; authoritative for email.
-	email := creds.Email
+	got := creds.Email
 	if prof, perr := fetchProfile(creds.AccessToken); perr == nil {
 		if prof.Email != "" {
-			email = prof.Email
+			got = prof.Email
 		}
 		creds.RateLimitTier = prof.RateLimitTier
 		creds.SubscriptionType = prof.SubscriptionType
 	}
-	if email == "" {
-		email, _ = resolveEmail(creds.AccessToken)
+	if got == "" {
+		got, _ = resolveEmail(creds.AccessToken)
 	}
-	if email == "" {
+	if got == "" {
 		fmt.Fprintln(os.Stderr, "error: NOT saved - could not verify the account's identity")
 		return 1
 	}
+	// Asked to sign in again as one account: a login as another (the browser
+	// was signed in elsewhere) must not quietly add that one instead.
+	if want != "" && !strings.EqualFold(got, want) {
+		fmt.Fprintf(os.Stderr, "error: NOT saved - you signed in as %s, not %s. Sign out of claude.ai in the browser, or switch it to %s, and sign in again\n", got, want, want)
+		return 1
+	}
+	email := got
 
 	if containsEmail(accs, email) {
 		// idempotent: refresh the stored token from this new login.
@@ -160,7 +169,7 @@ func cmdLogin(args []string) int {
 
 // oauthLoginLoopback runs the browser flow with a local callback server, so the
 // authorization code is caught automatically (no copy/paste).
-func oauthLoginLoopback(authBase string) (*Creds, error) {
+func oauthLoginLoopback(authBase, loginHint string) (*Creds, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("could not start the local callback server: %w (try `claude-limits login --manual`)", err)
@@ -177,7 +186,7 @@ func oauthLoginLoopback(authBase string) (*Creds, error) {
 	if err != nil {
 		return nil, err
 	}
-	authURL := authorizeURL(authBase, redirectURI, pkceChallenge(verifier), state)
+	authURL := authorizeURL(authBase, redirectURI, pkceChallenge(verifier), state, loginHint)
 
 	type result struct {
 		code string
@@ -225,7 +234,7 @@ func oauthLoginLoopback(authBase string) (*Creds, error) {
 
 // oauthLoginManual runs the flow with the hosted redirect that shows a
 // "<code>#<state>" string to paste back - for hosts with no browser/loopback.
-func oauthLoginManual(authBase string) (*Creds, error) {
+func oauthLoginManual(authBase, loginHint string) (*Creds, error) {
 	verifier, err := randomB64(32)
 	if err != nil {
 		return nil, err
@@ -234,7 +243,7 @@ func oauthLoginManual(authBase string) (*Creds, error) {
 	if err != nil {
 		return nil, err
 	}
-	authURL := authorizeURL(authBase, oauthManualRedirect, pkceChallenge(verifier), state)
+	authURL := authorizeURL(authBase, oauthManualRedirect, pkceChallenge(verifier), state, loginHint)
 	promptOpen(authURL)
 	fmt.Fprint(os.Stderr, "\nAfter logging in, paste the code shown (looks like <code>#<state>): ")
 
@@ -254,7 +263,10 @@ func oauthLoginManual(authBase string) (*Creds, error) {
 
 // authorizeURL builds Claude Code's authorize URL. Query-param order is
 // irrelevant to the server, so url.Values (sorted) is fine.
-func authorizeURL(base, redirectURI, challenge, state string) string {
+// loginHint, when set, fills in the email on the login page: Claude Code sends
+// it as login_hint for `claude auth login --email` (read from its bundle,
+// 2.1.332, 2026-11-27).
+func authorizeURL(base, redirectURI, challenge, state, loginHint string) string {
 	q := url.Values{}
 	q.Set("code", "true")
 	q.Set("client_id", oauthClientID)
@@ -264,6 +276,9 @@ func authorizeURL(base, redirectURI, challenge, state string) string {
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
 	q.Set("state", state)
+	if loginHint != "" {
+		q.Set("login_hint", loginHint)
+	}
 	return base + "?" + q.Encode()
 }
 

@@ -466,7 +466,7 @@ func refreshCreds(c *Creds) error {
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("token refresh: HTTP %d: %s", resp.StatusCode, truncate(string(data), 200))
+		return &httpError{resp.StatusCode, fmt.Sprintf("token refresh: HTTP %d: %s", resp.StatusCode, truncate(string(data), 200)), 0}
 	}
 	var rr refreshResponse
 	if err := json.Unmarshal(data, &rr); err != nil {
@@ -494,6 +494,33 @@ func applyRefresh(c *Creds, rr refreshResponse) {
 		c.Email = rr.Account.EmailAddress
 		memoizeEmail(c.AccessToken, c.Email) // refresh response IS the API's identity answer
 	}
+}
+
+// errNeedsLogin marks an account whose stored login is gone for good (expired
+// past its refresh window, revoked, or never stored): only a browser login
+// brings it back. `--json` reports it as needs_login, so a UI can offer
+// "Sign in again" instead of showing the message.
+var errNeedsLogin = errors.New("needs a browser login")
+
+type needsLoginError struct{ msg string }
+
+func (e *needsLoginError) Error() string   { return e.msg }
+func (e *needsLoginError) Is(t error) bool { return t == errNeedsLogin }
+
+// needsLogin says what happened and how to fix it from the terminal.
+func needsLogin(email, what string) error {
+	fix := "sign in again: claude-limits login"
+	if email != "" {
+		fix += " --email " + email
+	}
+	return &needsLoginError{what + " - " + fix}
+}
+
+// refreshRejected: the token endpoint refused the refresh token itself (4xx
+// other than a rate limit), as opposed to a network error or an outage.
+func refreshRejected(err error) bool {
+	var he *httpError
+	return errors.As(err, &he) && he.status >= 400 && he.status < 500 && he.status != 429
 }
 
 // getCreds resolves an account to a usable access token and reports whether the
@@ -524,16 +551,19 @@ func getCreds(acc Account, cur localLogin) (*Creds, bool, error) {
 	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, fmt.Errorf("no stored token - switch Claude Code to this account and run `claude-limits add`")
+			return nil, false, needsLogin(acc.Email, "no stored token")
 		}
 		return nil, false, err
 	}
 	if expired(c.ExpiresAt) {
 		if c.RefreshTokenExpiresAt > 0 && time.Now().UnixMilli() > c.RefreshTokenExpiresAt {
-			return nil, false, fmt.Errorf("dormant token lapsed (refresh window ended %s ago) - switch Claude Code to this account and run `claude-limits add`", ago(c.RefreshTokenExpiresAt))
+			return nil, false, needsLogin(acc.Email, fmt.Sprintf("dormant token lapsed (refresh window ended %s ago)", ago(c.RefreshTokenExpiresAt)))
 		}
 		if err := refreshCreds(c); err != nil {
-			return nil, false, fmt.Errorf("%w - dormant token could not be refreshed; switch Claude Code to this account and run `claude-limits add`", err)
+			if refreshRejected(err) {
+				return nil, false, needsLogin(acc.Email, fmt.Sprintf("%v - dormant token could not be refreshed", err))
+			}
+			return nil, false, fmt.Errorf("%w - dormant token could not be refreshed (try again later)", err)
 		}
 		if err := writeStoredCreds(acc.key(), c); err != nil {
 			return nil, false, fmt.Errorf("CRITICAL: token rotated but could not be saved: %w", err)

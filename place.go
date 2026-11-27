@@ -306,11 +306,14 @@ func cmdUnplace(args []string) int {
 func liveProfile(email string, creds *Creds, fallbackScopes []string) (oauthProfile, error) {
 	prof, err := fetchProfile(creds.AccessToken)
 	if err != nil && isHTTPStatus(err, 401) && creds.RefreshToken != "" {
-		if rerr := refreshCreds(creds); rerr == nil {
+		rerr := refreshCreds(creds)
+		if rerr == nil {
 			if werr := writeStoredCreds(email, creds); werr != nil {
 				return prof, fmt.Errorf("CRITICAL: token rotated but could not be saved: %v", werr)
 			}
 			prof, err = fetchProfile(creds.AccessToken)
+		} else if refreshRejected(rerr) {
+			return prof, needsLogin(email, fmt.Sprintf("%s's stored token does not work (%v; refresh: %v)", email, err, rerr))
 		}
 	}
 	if err != nil {

@@ -93,6 +93,8 @@ it).
                                   the code instead of catching it locally
   claude-limits login --console   log into an Anthropic Console (API) account
                                   instead of a Claude subscription
+  claude-limits login --email E   sign in again as E (its login expired): fills
+                                  in E on the login page, refuses anyone else
 
   claude-limits --json         machine-readable output
   claude-limits --fresh        bypass the on-disk cache
