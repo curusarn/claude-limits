@@ -317,7 +317,10 @@ func liveProfile(email string, creds *Creds, fallbackScopes []string) (oauthProf
 		}
 	}
 	if err != nil {
-		return prof, fmt.Errorf("%s's stored token does not work (%v). Log into it once with `claude` and run `claude-limits add`", email, err)
+		if isHTTPStatus(err, 401) {
+			return prof, needsLogin(email, fmt.Sprintf("%s's stored token does not work (%v)", email, err))
+		}
+		return prof, fmt.Errorf("could not check %s's login with Anthropic (%v) - try again", email, err)
 	}
 	if prof.Email != email {
 		return prof, fmt.Errorf("stored token for %s belongs to %q", email, prof.Email)
