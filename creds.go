@@ -305,6 +305,10 @@ func keychainCandidates() ([]*Creds, error) {
 	if osUser != "" {
 		add(readAcct(osUser))
 	}
+	// Claude Code names it otherwise when $USER is empty or has odd characters.
+	if live := keychainAccountName(); live != osUser {
+		add(readAcct(live))
+	}
 	// 2. every other keychain item under the service, most-recently-written first.
 	for _, acct := range keychainAccounts(keychainSvc) {
 		if acct == osUser {

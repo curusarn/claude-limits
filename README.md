@@ -255,6 +255,7 @@ last good response is shown clearly labeled `⚠ stale`.
   keychain write is `switch`, which replaces the item with another added
   account's verified pair using the same `security add-generic-password -U`
   call Claude Code itself uses (same item, same ACL, no prompt).
-- **No keychain dialogs**, in a macOS build with cgo (`CGO_ENABLED=1 go build`; the
-  Homebrew build has none): before each keychain call it checks whether macOS would ask
-  for your password. If it would, it skips the call and tells you how to allow it.
+- **No keychain dialogs** in a macOS build with cgo (`CGO_ENABLED=1 go build`): before
+  each keychain call it checks whether macOS would ask for your password. If it would, it
+  skips the call and says why. The Homebrew build doesn't have this check and can still
+  open a dialog.

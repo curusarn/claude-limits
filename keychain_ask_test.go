@@ -64,7 +64,8 @@ func TestReadsThatWouldAskAreRefused(t *testing.T) {
 	if _, err := findKeychainPassword("mixed", "me"); err != nil {
 		t.Fatalf("the trusted one of two items isn't read: %v", err)
 	}
-	refused(t, "mixed", "", "macOS would ask for your password") // which one would come first isn't known
+	refused(t, "other-program", "me", `-s "other-program" -a "me" -w`) // the command names the item
+	refused(t, "mixed", "", "one of the keychain items named")         // which one would come first isn't known
 	if _, err := findKeychainPassword("missing", "me"); err == nil || errors.Is(err, errWouldAsk) {
 		t.Fatalf("a missing item is just missing: %v", err)
 	}

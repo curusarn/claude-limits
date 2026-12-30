@@ -175,7 +175,10 @@ func keychainWouldAsk(svc, acct string, write bool) error {
 	case C.HF_LOCKED:
 		return errors.New("the keychain is locked - unlock it with `security unlock-keychain`, then try again")
 	case C.HF_UNTRUSTED:
-		return fmt.Errorf("macOS would ask for your password before letting `security` read keychain item %q - to allow it, run `security find-generic-password -s %q -w >/dev/null` and choose Always Allow", svc, svc)
+		if acct == "" { // any of the service's items: no one command names it
+			return fmt.Errorf("macOS would ask for your password before letting `security` read one of the keychain items named %q", svc)
+		}
+		return fmt.Errorf("macOS would ask for your password before letting `security` read keychain item %q (account %q) - to allow it, run `security find-generic-password -s %q -a %q -w >/dev/null` and choose Always Allow", svc, acct, svc, acct)
 	}
 	return fmt.Errorf("couldn't tell whether macOS would ask for your password to read keychain item %q", svc)
 }
