@@ -5,20 +5,29 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
+	"sync"
 )
 
-// testKeychain: tests point every keychain call at a keychain file of their own.
+// testKeychain: tests point every `security` call at a keychain file of their
+// own, so none of them can change the login keychain.
 var testKeychain string
 
 // errWouldAsk: the call was skipped, since macOS would have put a dialog up.
-var errWouldAsk = errors.New("keychain not used")
+var errWouldAsk = errors.New("skipped a keychain call")
+
+// wouldAsk is errWouldAsk that reads as its reason alone.
+type wouldAsk struct{ why error }
+
+func (e *wouldAsk) Error() string        { return e.why.Error() }
+func (e *wouldAsk) Is(target error) bool { return target == errWouldAsk }
 
 // keychainGuard refuses a keychain call macOS would ask the user about. The
 // dialog takes the screen over whatever they're doing, and Hyperfocus runs
 // this in the background every few minutes.
 func keychainGuard(svc, acct string, write bool) error {
 	if err := keychainWouldAsk(svc, acct, write); err != nil {
-		return fmt.Errorf("%w: %q: %v", errWouldAsk, svc, err)
+		return &wouldAsk{err}
 	}
 	return nil
 }
@@ -43,12 +52,27 @@ func findKeychainPassword(svc, acct string) ([]byte, error) {
 	return securityCommand(append(args, "-w")...).Output()
 }
 
-var saidWouldAsk = map[string]bool{}
+// deleteKeychainItem deletes Claude Code's item of a service, never with a
+// dialog.
+func deleteKeychainItem(svc string) error {
+	if err := keychainGuard(svc, keychainAccountName(), true); err != nil {
+		return err
+	}
+	out, err := securityCommand("delete-generic-password", "-s", svc, "-a", keychainAccountName()).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+var saidWouldAsk sync.Map // accounts are read in parallel
 
 // noteSkipped says on stderr, once each, which item wasn't read and why.
 func noteSkipped(err error) {
-	if errors.Is(err, errWouldAsk) && !saidWouldAsk[err.Error()] {
-		saidWouldAsk[err.Error()] = true
+	if !errors.Is(err, errWouldAsk) {
+		return
+	}
+	if _, said := saidWouldAsk.LoadOrStore(err.Error(), true); !said {
 		fmt.Fprintln(os.Stderr, "warning:", err)
 	}
 }

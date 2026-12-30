@@ -88,14 +88,14 @@ func TestLiveKeychainWriteRoundTrip(t *testing.T) {
 	if os.Getenv("CLAUDE_LIMITS_LIVE_KEYCHAIN") != "1" {
 		t.Skip("set CLAUDE_LIMITS_LIVE_KEYCHAIN=1")
 	}
-	before := readKeychainItem(keychainAccountName())
-	if before == nil {
+	before, err := readKeychainItem(keychainAccountName())
+	if err != nil || before == nil {
 		t.Skip("no keychain item")
 	}
 	if err := writeKeychainCreds(before); err != nil {
 		t.Fatal(err)
 	}
-	after := readKeychainItem(keychainAccountName())
+	after, _ := readKeychainItem(keychainAccountName())
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("round trip changed the item:\n%+v\n%+v", before, after)
 	}

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -17,7 +18,7 @@ func throwawayKeychain(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "t.keychain")
 	if dir := os.Getenv("KEYCHAIN_TEST_DIR"); dir != "" { // ~/Library/Keychains: made as the login keychain is, with partition lists
-		path = filepath.Join(dir, "claude-limits-test.keychain-db")
+		path = filepath.Join(dir, t.Name()+".keychain-db")
 	}
 	run := func(args ...string) {
 		t.Helper()
@@ -59,11 +60,11 @@ func TestReadsThatWouldAskAreRefused(t *testing.T) {
 			t.Fatalf("a trusted item isn't read (acct %q): %v", acct, err)
 		}
 	}
-	refused(t, "other-program", "me", "another program saved it")
+	refused(t, "other-program", "me", "macOS would ask for your password")
 	if _, err := findKeychainPassword("mixed", "me"); err != nil {
 		t.Fatalf("the trusted one of two items isn't read: %v", err)
 	}
-	refused(t, "mixed", "", "another program saved it") // which one would come first isn't known
+	refused(t, "mixed", "", "macOS would ask for your password") // which one would come first isn't known
 	if _, err := findKeychainPassword("missing", "me"); err == nil || errors.Is(err, errWouldAsk) {
 		t.Fatalf("a missing item is just missing: %v", err)
 	}
@@ -71,7 +72,7 @@ func TestReadsThatWouldAskAreRefused(t *testing.T) {
 		if out, err := exec.Command("security", "set-generic-password-partition-list", "-s", "mixed", "-a", "me", "-S", "teamid:ABCDE12345", "-k", "test", path).CombinedOutput(); err != nil {
 			t.Fatalf("partition list: %v %s", err, out)
 		}
-		refused(t, "mixed", "me", "another program saved it")
+		refused(t, "mixed", "me", "macOS would ask for your password")
 	}
 	if err := keychainGuard("other-program", "me", true); !errors.Is(err, errWouldAsk) {
 		t.Fatalf("a write to it: %v", err)
@@ -94,4 +95,69 @@ func TestReadsThatWouldAskAreRefused(t *testing.T) {
 	if out, err := exec.Command("security", "dump-keychain", path).Output(); err != nil || !strings.Contains(string(out), `"trusted"`) {
 		t.Fatalf("dump-keychain: %v", err)
 	}
+}
+
+// Claude Code's own login: written, read back, listed and deleted through the
+// code `switch` and `unplace` use, then refused as each kind of item.
+func TestLiveLoginInAThrowawayKeychain(t *testing.T) {
+	path := throwawayKeychain(t)
+	t.Setenv("HOME", t.TempDir())
+	security := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("security", append(args, path)...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", args[0], err, out)
+		}
+	}
+	for _, user := range []string{"me", "", "odd name"} { // each gives another item name
+		t.Setenv("USER", user)
+		for _, size := range []int{10, 5000} { // over `security -i`, and as an argument
+			want := &Creds{AccessToken: strings.Repeat("a", size), RefreshToken: "made-up"}
+			if err := writeKeychainCreds(want); err != nil {
+				t.Fatalf("write (USER %q): %v", user, err)
+			}
+			got, err := keychainCandidates()
+			if err != nil || len(got) != 1 || got[0].AccessToken != want.AccessToken {
+				t.Fatalf("USER %q: %d logins, %v", user, len(got), err)
+			}
+		}
+		security("lock-keychain")
+		if _, err := keychainCandidates(); !errors.Is(err, errWouldAsk) || !strings.Contains(err.Error(), "locked") {
+			t.Fatalf("USER %q, locked: %v", user, err)
+		}
+		if err := deleteKeychainItem(keychainSvc); !errors.Is(err, errWouldAsk) {
+			t.Fatalf("delete while locked: %v", err)
+		}
+		security("unlock-keychain", "-p", "test")
+		if err := deleteKeychainItem(keychainSvc); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		if got, err := keychainCandidates(); err != nil || len(got) != 0 {
+			t.Fatalf("after the delete: %d logins, %v", len(got), err)
+		}
+	}
+
+	t.Setenv("USER", "me")
+	security("add-generic-password", "-s", keychainSvc, "-a", "me", "-w", "made-up", "-T", "")
+	if _, err := keychainCandidates(); !errors.Is(err, errWouldAsk) {
+		t.Fatalf("the login another program saved: %v", err)
+	}
+	if err := writeKeychainCreds(&Creds{AccessToken: "x"}); !errors.Is(err, errWouldAsk) {
+		t.Fatalf("a write over it: %v", err)
+	}
+	// A placed account's: unread, not logged out. Several at once.
+	dir := t.TempDir()
+	security("add-generic-password", "-s", keychainSvcFor(dir), "-a", "me", "-w", "made-up", "-T", "")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := readPlacedCreds(Account{Email: "a@example.com", Dir: dir})
+			if !errors.Is(err, errWouldAsk) {
+				t.Errorf("placed: %v", err)
+			}
+			noteSkipped(err)
+		}()
+	}
+	wg.Wait()
 }

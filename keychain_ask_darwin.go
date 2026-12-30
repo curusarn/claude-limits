@@ -53,7 +53,7 @@ static int allowsAppleTools(CFStringRef hex) {
 static int trustsSecurity(SecKeychainItemRef item) {
 	SecAccessRef access = NULL;
 	CFArrayRef acls = NULL;
-	int reads = 0, partition = 1;
+	int reads = 0, partition = 1, known = 1;
 	if (SecKeychainItemCopyAccess(item, &access) != errSecSuccess) return 0;
 	if (SecAccessCopyACLList(access, &acls) != errSecSuccess) { CFRelease(access); return 0; }
 	for (CFIndex i = 0; i < CFArrayGetCount(acls); i++) {
@@ -61,7 +61,8 @@ static int trustsSecurity(SecKeychainItemRef item) {
 		CFArrayRef auths = SecACLCopyAuthorizations(acl), apps = NULL;
 		CFStringRef desc = NULL;
 		SecKeychainPromptSelector sel = 0;
-		if (auths && SecACLCopyContents(acl, &apps, &desc, &sel) == errSecSuccess) {
+		if (!auths || SecACLCopyContents(acl, &apps, &desc, &sel) != errSecSuccess) known = 0;
+		else {
 			CFRange all = CFRangeMake(0, CFArrayGetCount(auths));
 			if (CFArrayContainsValue(auths, all, kSecACLAuthorizationPartitionID) && !allowsAppleTools(desc)) partition = 0;
 			if ((CFArrayContainsValue(auths, all, kSecACLAuthorizationDecrypt) || CFArrayContainsValue(auths, all, kSecACLAuthorizationAny))
@@ -85,7 +86,7 @@ static int trustsSecurity(SecKeychainItemRef item) {
 	}
 	CFRelease(acls);
 	CFRelease(access);
-	return reads && partition;
+	return known && reads && partition;
 }
 
 // What a `security` call on this item would meet. acct NULL: any account, so
@@ -145,6 +146,7 @@ import "C"
 
 import (
 	"errors"
+	"fmt"
 	"unsafe"
 )
 
@@ -171,9 +173,9 @@ func keychainWouldAsk(svc, acct string, write bool) error {
 	case C.HF_SILENT, C.HF_NONE:
 		return nil
 	case C.HF_LOCKED:
-		return errors.New("the keychain is locked")
+		return errors.New("the keychain is locked - unlock it with `security unlock-keychain`, then try again")
 	case C.HF_UNTRUSTED:
-		return errors.New("another program saved it, so macOS would ask for the login password")
+		return fmt.Errorf("macOS would ask for your password before letting `security` read keychain item %q - to allow it, run `security find-generic-password -s %q -w >/dev/null` and choose Always Allow", svc, svc)
 	}
-	return errors.New("couldn't tell whether macOS would ask for the login password")
+	return fmt.Errorf("couldn't tell whether macOS would ask for your password to read keychain item %q", svc)
 }

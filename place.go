@@ -30,7 +30,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -73,7 +72,10 @@ func checkPlaceDir(dir string) error {
 // item (or that dir's .credentials.json fallback) and checks it still is that
 // account. It never refreshes: Claude Code in that dir owns the rotation.
 func readPlacedCreds(acc Account) (*Creds, error) {
-	c := readKeychainItemSvc(keychainSvcFor(acc.Dir), keychainAccountName())
+	c, err := readKeychainItemSvc(keychainSvcFor(acc.Dir), keychainAccountName())
+	if err != nil {
+		return nil, err // not a logout: the login is there, unread
+	}
 	if c == nil {
 		if raw, err := os.ReadFile(filepath.Join(acc.Dir, ".credentials.json")); err == nil {
 			c = parseClaudeCodeBlob(raw)
@@ -187,7 +189,12 @@ func cmdPlace(args []string) int {
 		return 1
 	}
 	svc := keychainSvcFor(dir)
-	if there := readKeychainItemSvc(svc, keychainAccountName()); there != nil {
+	there, err := readKeychainItemSvc(svc, keychainAccountName())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error: NOT placed -", err)
+		return 1
+	}
+	if there != nil {
 		e, _ := resolveEmail(there.AccessToken)
 		if e != email {
 			fmt.Fprintf(os.Stderr, "error: %s already has a login (%s) - pick another dir\n", dir, orUnknown(e))
@@ -285,12 +292,8 @@ func cmdUnplace(args []string) int {
 		return 1
 	}
 	svc := keychainSvcFor(acc.Dir)
-	if err := keychainGuard(svc, keychainAccountName(), true); err != nil {
-		fmt.Fprintf(os.Stderr, "error: stored the pair, but did not delete keychain item %q: %v - delete it by hand, then run unplace again\n", svc, err)
-		return 1
-	}
-	if out, err := exec.Command("security", "delete-generic-password", "-s", svc, "-a", keychainAccountName()).CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "error: stored the pair, but could not delete keychain item %q: %v: %s - delete it by hand, then run unplace again\n", svc, err, strings.TrimSpace(string(out)))
+	if err := deleteKeychainItem(svc); err != nil {
+		fmt.Fprintf(os.Stderr, "error: stored the pair, but could not delete keychain item %q: %v - delete it by hand, then run unplace again\n", svc, err)
 		return 1
 	}
 	os.Remove(filepath.Join(acc.Dir, ".credentials.json"))

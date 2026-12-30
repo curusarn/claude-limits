@@ -81,18 +81,17 @@ func keychainBlobJSON(c *Creds) []byte {
 }
 
 // readKeychainItem reads one item of Claude Code's default keychain service by
-// account name (nil if absent).
-func readKeychainItem(acct string) *Creds { return readKeychainItemSvc(keychainSvc, acct) }
+// account name (nil if absent; an error when macOS would have asked).
+func readKeychainItem(acct string) (*Creds, error) { return readKeychainItemSvc(keychainSvc, acct) }
 
 // readKeychainItemSvc reads one keychain item by service and account name (nil
-// if absent).
-func readKeychainItemSvc(svc, acct string) *Creds {
-	out, err := findKeychainPassword(svc, acct)
-	if err != nil {
-		noteSkipped(err)
-		return nil
+// if absent; an error when macOS would have asked).
+func readKeychainItemSvc(svc, acct string) (*Creds, error) {
+	raw, err := readKeychainRaw(svc, acct)
+	if err != nil || raw == nil {
+		return nil, err
 	}
-	return parseClaudeCodeBlob([]byte(strings.TrimSpace(string(out))))
+	return parseClaudeCodeBlob(raw), nil
 }
 
 // writeKeychainCreds updates (-U) Claude Code's keychain item in place, the
@@ -108,35 +107,49 @@ func writeKeychainCredsSvc(svc string, c *Creds) error {
 	if err := keychainGuard(svc, keychainAccountName(), true); err != nil {
 		return err
 	}
-	blob := mergeClaudeAiOauth(readKeychainRaw(svc, keychainAccountName()), c)
+	existing, err := readKeychainRaw(svc, keychainAccountName())
+	if err != nil {
+		return err
+	}
+	blob := mergeClaudeAiOauth(existing, c)
 	payload := hex.EncodeToString(blob)
-	cmdLine := fmt.Sprintf("add-generic-password -U -a %q -s %q -X %q\n", keychainAccountName(), svc, payload)
+	cmdLine := fmt.Sprintf("add-generic-password -U -a %q -s %q -X %q", keychainAccountName(), svc, payload)
+	if testKeychain != "" {
+		cmdLine += fmt.Sprintf(" %q", testKeychain)
+	}
+	cmdLine += "\n"
 	var cmd *exec.Cmd
 	if len(cmdLine) <= 4032 { // Claude Code's own limit for `security -i` input
 		cmd = exec.Command("security", "-i")
 		cmd.Stdin = strings.NewReader(cmdLine)
 	} else {
-		cmd = exec.Command("security", "add-generic-password", "-U", "-a", keychainAccountName(), "-s", svc, "-X", payload)
+		cmd = securityCommand("add-generic-password", "-U", "-a", keychainAccountName(), "-s", svc, "-X", payload)
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("security add-generic-password: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	// read back: the write must be what Claude Code will see
-	got := readKeychainItemSvc(svc, keychainAccountName())
+	got, err := readKeychainItemSvc(svc, keychainAccountName())
+	if err != nil {
+		return err
+	}
 	if got == nil || got.AccessToken != c.AccessToken {
 		return errors.New("keychain write did not stick (read-back mismatch)")
 	}
 	return nil
 }
 
-// readKeychainRaw returns one keychain item's JSON as stored (nil if absent).
-func readKeychainRaw(svc, acct string) []byte {
+// readKeychainRaw returns one keychain item's JSON as stored (nil if
+// absent; an error when macOS would have asked).
+func readKeychainRaw(svc, acct string) ([]byte, error) {
 	out, err := findKeychainPassword(svc, acct)
 	if err != nil {
-		noteSkipped(err)
-		return nil
+		if errors.Is(err, errWouldAsk) {
+			return nil, err
+		}
+		return nil, nil
 	}
-	return []byte(strings.TrimSpace(string(out)))
+	return []byte(strings.TrimSpace(string(out))), nil
 }
 
 // mergeClaudeAiOauth returns Claude Code's secure-storage JSON with only

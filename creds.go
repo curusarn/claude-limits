@@ -264,7 +264,21 @@ func readClaudeCodeCandidates() []*Creds {
 		}
 		return nil
 	}
+	out, err := keychainCandidates()
+	if err != nil {
+		// Going on without the live login could refresh its token from the
+		// stored copy, which signs the running sessions out.
+		fmt.Fprintln(os.Stderr, "error: can't read Claude Code's login:", err)
+		os.Exit(1)
+	}
+	return out
+}
+
+// keychainCandidates is readClaudeCodeCandidates on macOS. An error: the live
+// login is there, but macOS would have asked before handing it over.
+func keychainCandidates() ([]*Creds, error) {
 	var out []*Creds
+	var liveErr error
 	seen := map[string]bool{}
 	add := func(c *Creds) {
 		if c == nil || c.AccessToken == "" || seen[c.AccessToken] {
@@ -278,13 +292,11 @@ func readClaudeCodeCandidates() []*Creds {
 		if err == nil {
 			return parseClaudeCodeBlob(bytes.TrimSpace(b))
 		}
-		if errors.Is(err, errWouldAsk) && acct != "" && acct == os.Getenv("USER") {
-			// Going on without the live login could refresh its token from the
-			// stored copy, which signs the running sessions out.
-			fmt.Fprintln(os.Stderr, "error: can't read Claude Code's login:", err)
-			os.Exit(1)
+		if errors.Is(err, errWouldAsk) && acct == keychainAccountName() {
+			liveErr = err
+		} else if liveErr == nil {
+			noteSkipped(err)
 		}
-		noteSkipped(err)
 		return nil
 	}
 
@@ -311,7 +323,7 @@ func readClaudeCodeCandidates() []*Creds {
 	if raw, err := os.ReadFile(filepath.Join(home, ".claude", ".credentials.json")); err == nil {
 		add(parseClaudeCodeBlob(raw))
 	}
-	return out
+	return out, liveErr
 }
 
 // keychainAccounts lists the acct names of every generic-password item under a
@@ -320,7 +332,7 @@ func readClaudeCodeCandidates() []*Creds {
 // unavailable the caller still has the username + no-account reads to fall back
 // on. A NULL/absent acct is reported as "".
 func keychainAccounts(service string) []string {
-	out, err := exec.Command("security", "dump-keychain").Output()
+	out, err := securityCommand("dump-keychain").Output()
 	if err != nil {
 		return nil
 	}
