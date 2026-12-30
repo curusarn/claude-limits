@@ -285,6 +285,10 @@ func cmdUnplace(args []string) int {
 		return 1
 	}
 	svc := keychainSvcFor(acc.Dir)
+	if err := keychainGuard(svc, keychainAccountName(), true); err != nil {
+		fmt.Fprintf(os.Stderr, "error: stored the pair, but did not delete keychain item %q: %v - delete it by hand, then run unplace again\n", svc, err)
+		return 1
+	}
 	if out, err := exec.Command("security", "delete-generic-password", "-s", svc, "-a", keychainAccountName()).CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "error: stored the pair, but could not delete keychain item %q: %v: %s - delete it by hand, then run unplace again\n", svc, err, strings.TrimSpace(string(out)))
 		return 1

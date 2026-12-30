@@ -274,14 +274,17 @@ func readClaudeCodeCandidates() []*Creds {
 		out = append(out, c)
 	}
 	readAcct := func(acct string) *Creds {
-		args := []string{"find-generic-password", "-s", keychainSvc}
-		if acct != "" {
-			args = append(args, "-a", acct)
-		}
-		args = append(args, "-w")
-		if b, err := exec.Command("security", args...).Output(); err == nil {
+		b, err := findKeychainPassword(keychainSvc, acct)
+		if err == nil {
 			return parseClaudeCodeBlob(bytes.TrimSpace(b))
 		}
+		if errors.Is(err, errWouldAsk) && acct != "" && acct == os.Getenv("USER") {
+			// Going on without the live login could refresh its token from the
+			// stored copy, which signs the running sessions out.
+			fmt.Fprintln(os.Stderr, "error: can't read Claude Code's login:", err)
+			os.Exit(1)
+		}
+		noteSkipped(err)
 		return nil
 	}
 

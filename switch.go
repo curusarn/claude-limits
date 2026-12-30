@@ -87,8 +87,9 @@ func readKeychainItem(acct string) *Creds { return readKeychainItemSvc(keychainS
 // readKeychainItemSvc reads one keychain item by service and account name (nil
 // if absent).
 func readKeychainItemSvc(svc, acct string) *Creds {
-	out, err := exec.Command("security", "find-generic-password", "-s", svc, "-a", acct, "-w").Output()
+	out, err := findKeychainPassword(svc, acct)
 	if err != nil {
+		noteSkipped(err)
 		return nil
 	}
 	return parseClaudeCodeBlob([]byte(strings.TrimSpace(string(out))))
@@ -103,6 +104,10 @@ func writeKeychainCreds(c *Creds) error { return writeKeychainCredsSvc(keychainS
 // Only claudeAiOauth is replaced: the item is Claude Code's whole secure
 // storage, and its other keys (mcpOAuth: MCP servers' OAuth logins) stay.
 func writeKeychainCredsSvc(svc string, c *Creds) error {
+	// First: an item that can't be read now would lose its other keys below.
+	if err := keychainGuard(svc, keychainAccountName(), true); err != nil {
+		return err
+	}
 	blob := mergeClaudeAiOauth(readKeychainRaw(svc, keychainAccountName()), c)
 	payload := hex.EncodeToString(blob)
 	cmdLine := fmt.Sprintf("add-generic-password -U -a %q -s %q -X %q\n", keychainAccountName(), svc, payload)
@@ -126,8 +131,9 @@ func writeKeychainCredsSvc(svc string, c *Creds) error {
 
 // readKeychainRaw returns one keychain item's JSON as stored (nil if absent).
 func readKeychainRaw(svc, acct string) []byte {
-	out, err := exec.Command("security", "find-generic-password", "-s", svc, "-a", acct, "-w").Output()
+	out, err := findKeychainPassword(svc, acct)
 	if err != nil {
+		noteSkipped(err)
 		return nil
 	}
 	return []byte(strings.TrimSpace(string(out)))

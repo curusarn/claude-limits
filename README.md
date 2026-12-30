@@ -255,3 +255,6 @@ last good response is shown clearly labeled `⚠ stale`.
   keychain write is `switch`, which replaces the item with another added
   account's verified pair using the same `security add-generic-password -U`
   call Claude Code itself uses (same item, same ACL, no prompt).
+- **No keychain dialogs** (macOS, built with cgo): before each keychain call it checks
+  whether macOS would ask for your password (the keychain is locked, or another program
+  saved the item) and skips the call instead, saying why on stderr.
