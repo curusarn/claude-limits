@@ -461,7 +461,7 @@ func refreshCreds(c *Creds) error {
 	// Cloudflare in front of platform.claude.com fingerprints the UA:
 	// generic script UAs get 403/1010 or instant 429; the CLI UA passes.
 	req.Header.Set("User-Agent", "claude-cli/"+claudeVersion()+" (external, cli)")
-	resp, err := httpClient.Do(req)
+	resp, err := (&http.Client{Timeout: refreshTimeout}).Do(req)
 	if err != nil {
 		return fmt.Errorf("token refresh: %w", err)
 	}
@@ -565,7 +565,7 @@ func getCreds(acc Account, cur localLogin) (*Creds, bool, error) {
 			if refreshRejected(err) {
 				return nil, false, needsLogin(acc.Email, fmt.Sprintf("%v - dormant token could not be refreshed", err))
 			}
-			if errors.Is(err, errDarkWake) {
+			if errors.Is(err, errDarkWake) || errors.Is(err, errRefreshBusy) {
 				return nil, false, err
 			}
 			return nil, false, fmt.Errorf("%w - dormant token could not be refreshed (try again later)", err)

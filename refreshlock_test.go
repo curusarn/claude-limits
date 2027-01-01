@@ -127,7 +127,7 @@ func TestAdoptsAPairRotatedWhileWaiting(t *testing.T) {
 	hits, release := fakeTokenServer(t)
 	close(release)
 
-	unlock, err := lockRefresh()
+	unlock, err := lockRefresh(time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,5 +149,52 @@ func TestAdoptsAPairRotatedWhileWaiting(t *testing.T) {
 	}
 	if r.c.RefreshToken != "other-run-refresh" || hits.Load() != 0 {
 		t.Fatalf("got refresh token %q after %d refreshes, want the other run's and none", r.c.RefreshToken, hits.Load())
+	}
+}
+
+// The lock wait can span a sleep: the dark-wake check is made again once the
+// lock is held (merge-risk finding on claude-limits#5).
+func TestDarkWakeCheckedAgainAfterTheLock(t *testing.T) {
+	var calls atomic.Int32
+	old := inDarkWake
+	inDarkWake = func() bool { return calls.Add(1) > 1 } // awake before the wait, asleep after
+	t.Cleanup(func() { inDarkWake = old })
+	accs := expiredAccounts(t, 1)
+	hits, _ := fakeTokenServer(t)
+
+	if _, _, err := getCreds(accs[0], localLogin{}); !errors.Is(err, errDarkWake) {
+		t.Fatalf("err = %v, want errDarkWake", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatal("refreshed after the Mac fell asleep during the lock wait")
+	}
+}
+
+// A refresh that can't get the lock in time doesn't start late in the run
+// (where Hyperfocus's 30 s kill could cut off its answer): it gives up,
+// untouched and not needs_login, and tries again at the next run.
+func TestNoLateRefreshWhenTheLockStaysTaken(t *testing.T) {
+	awake(t, false)
+	old := refreshLockWait
+	refreshLockWait = 300 * time.Millisecond
+	t.Cleanup(func() { refreshLockWait = old })
+	accs := expiredAccounts(t, 1)
+	hits, _ := fakeTokenServer(t)
+
+	unlock, err := lockRefresh(time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	start := time.Now()
+	_, _, err = getCreds(accs[0], localLogin{})
+	if !errors.Is(err, errRefreshBusy) || errors.Is(err, errNeedsLogin) {
+		t.Fatalf("err = %v, want errRefreshBusy", err)
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Fatalf("waited %v for the lock", waited)
+	}
+	if hits.Load() != 0 {
+		t.Fatal("refreshed without the lock")
 	}
 }
