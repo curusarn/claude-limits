@@ -88,7 +88,12 @@ account, the tool decides automatically:
   `(logged in here)`.
 - **You've switched away from it** (dormant): the tool uses the stored token and
   **self-refreshes** it (rotating and re-saving the pair atomically) so it keeps
-  working. Shown as `(saved)`.
+  working. Shown as `(saved)`. Refreshes go out one at a time (a lock in the
+  creds folder, shared by every run), and not at all while a Mac is in a dark
+  wake: the server spends a refresh token as soon as the request arrives, so a
+  refresh whose answer is lost (the Mac falls back asleep, the process is
+  killed) costs that account its login, and one at a time means it costs only
+  one account.
 
 Net: Claude Code owns the active account's rotation; the tool owns every dormant
 account's. They never fight, and dormant accounts stay alive because the tool

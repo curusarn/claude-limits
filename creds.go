@@ -35,8 +35,10 @@ import (
 	"time"
 )
 
+// oauthTokenURL is a var so tests can point it at a fake server.
+var oauthTokenURL = "https://platform.claude.com/v1/oauth/token"
+
 const (
-	oauthTokenURL = "https://platform.claude.com/v1/oauth/token"
 	oauthClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e" // Claude Code's public OAuth client id
 	keychainSvc   = "Claude Code-credentials"
 )
@@ -559,14 +561,14 @@ func getCreds(acc Account, cur localLogin) (*Creds, bool, error) {
 		if c.RefreshTokenExpiresAt > 0 && time.Now().UnixMilli() > c.RefreshTokenExpiresAt {
 			return nil, false, needsLogin(acc.Email, fmt.Sprintf("dormant token lapsed (refresh window ended %s ago)", ago(c.RefreshTokenExpiresAt)))
 		}
-		if err := refreshCreds(c); err != nil {
+		if err := refreshStored(acc, c); err != nil {
 			if refreshRejected(err) {
 				return nil, false, needsLogin(acc.Email, fmt.Sprintf("%v - dormant token could not be refreshed", err))
 			}
+			if errors.Is(err, errDarkWake) {
+				return nil, false, err
+			}
 			return nil, false, fmt.Errorf("%w - dormant token could not be refreshed (try again later)", err)
-		}
-		if err := writeStoredCreds(acc.key(), c); err != nil {
-			return nil, false, fmt.Errorf("CRITICAL: token rotated but could not be saved: %w", err)
 		}
 	}
 	return c, false, nil
