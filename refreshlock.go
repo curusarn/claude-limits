@@ -17,9 +17,9 @@ package main
 //   - one refresh at a time, across goroutines and processes (a flock on
 //     creds/.refresh.lock): a lost answer costs at most the one account in
 //     flight, and the others wait instead of going out with it;
-//   - a refresh starts only early in a run: the lock is waited for at most
-//     refreshLockWait and the request itself gives up after refreshTimeout,
-//     so the last refresh of a run ends well inside Hyperfocus's 30 s kill
+//   - a refresh starts only early in a run: the lock is waited for only
+//     until refreshStartBy into the run, and the request gives up at
+//     refreshEndBy, so the last refresh of a run ends inside Hyperfocus's 30 s kill
 //     (a refresh killed with its answer on the way is lost too). One that
 //     doesn't get the lock in time tries again at the next run;
 //   - after taking the lock, the dark-wake check is made again (the wait can
@@ -39,12 +39,20 @@ import (
 	"time"
 )
 
-// How long a refresh may wait for another to finish, and how long the
-// request may take: together well under Hyperfocus's 30 s kill.
+// A refresh must START within refreshStartBy of the run starting (it waits
+// for the lock only until then) and its request must end by refreshEndBy,
+// both counted from the start of the run: the whole run then stays inside
+// Hyperfocus's 30 s kill, whatever came before the refresh (a slow usage
+// call, the keychain). A refresh with under minRefreshTime left isn't started.
 var (
-	refreshLockWait = 10 * time.Second
-	refreshTimeout  = 12 * time.Second
+	runStart       = time.Now()
+	refreshStartBy = 10 * time.Second
+	refreshEndBy   = 25 * time.Second
+	minRefreshTime = 5 * time.Second
 )
+
+// refreshTimeLeft is how long the refresh request may take from now.
+func refreshTimeLeft() time.Duration { return time.Until(runStart.Add(refreshEndBy)) }
 
 // errRefreshBusy: another refresh held the lock too long; this account tries
 // again at the next run. Its stored pair is untouched.
@@ -101,13 +109,16 @@ func refreshStored(acc Account, c *Creds) error {
 	if inDarkWake() {
 		return errDarkWake
 	}
-	unlock, err := lockRefresh(refreshLockWait)
+	unlock, err := lockRefresh(time.Until(runStart.Add(refreshStartBy)))
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	if inDarkWake() { // the wait may have spanned a sleep
 		return errDarkWake
+	}
+	if refreshTimeLeft() < minRefreshTime {
+		return errRefreshBusy
 	}
 	// Someone rotated it while we waited: theirs is the live pair.
 	if cur, err := readStoredCreds(acc.key()); err == nil && cur.RefreshToken != "" && cur.RefreshToken != c.RefreshToken {

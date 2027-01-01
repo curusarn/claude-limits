@@ -40,6 +40,9 @@ func fakeTokenServer(t *testing.T) (hits *atomic.Int32, release chan struct{}) {
 }
 
 func awake(t *testing.T, dark bool) {
+	oldStart := runStart
+	runStart = time.Now() // each test is a fresh run
+	t.Cleanup(func() { runStart = oldStart })
 	old := inDarkWake
 	inDarkWake = func() bool { return dark }
 	t.Cleanup(func() { inDarkWake = old })
@@ -155,6 +158,9 @@ func TestAdoptsAPairRotatedWhileWaiting(t *testing.T) {
 // The lock wait can span a sleep: the dark-wake check is made again once the
 // lock is held (merge-risk finding on claude-limits#5).
 func TestDarkWakeCheckedAgainAfterTheLock(t *testing.T) {
+	oldStart := runStart
+	runStart = time.Now()
+	t.Cleanup(func() { runStart = oldStart })
 	var calls atomic.Int32
 	old := inDarkWake
 	inDarkWake = func() bool { return calls.Add(1) > 1 } // awake before the wait, asleep after
@@ -175,9 +181,9 @@ func TestDarkWakeCheckedAgainAfterTheLock(t *testing.T) {
 // untouched and not needs_login, and tries again at the next run.
 func TestNoLateRefreshWhenTheLockStaysTaken(t *testing.T) {
 	awake(t, false)
-	old := refreshLockWait
-	refreshLockWait = 300 * time.Millisecond
-	t.Cleanup(func() { refreshLockWait = old })
+	oldStart, oldBy := runStart, refreshStartBy
+	runStart, refreshStartBy = time.Now(), 300*time.Millisecond
+	t.Cleanup(func() { runStart, refreshStartBy = oldStart, oldBy })
 	accs := expiredAccounts(t, 1)
 	hits, _ := fakeTokenServer(t)
 
@@ -196,5 +202,38 @@ func TestNoLateRefreshWhenTheLockStaysTaken(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatal("refreshed without the lock")
+	}
+}
+
+// Late in a run (time spent before the refresh: a slow usage call, the
+// keychain) a refresh isn't started at all: its answer could arrive after the
+// 30 s kill and the token would be spent for nothing.
+func TestNoRefreshStartedLateInARun(t *testing.T) {
+	awake(t, false)
+	runStart = time.Now().Add(-22 * time.Second) // 3 s left before refreshEndBy
+	accs := expiredAccounts(t, 1)
+	hits, _ := fakeTokenServer(t)
+	if _, _, err := getCreds(accs[0], localLogin{}); !errors.Is(err, errRefreshBusy) {
+		t.Fatalf("err = %v, want errRefreshBusy", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatal("a refresh started with 3 s left in the run")
+	}
+}
+
+// switch (liveProfile) says "try again", not "sign in again", when its
+// refresh was only put off.
+func TestSwitchRefreshPutOffIsNotNeedsLogin(t *testing.T) {
+	awake(t, true)
+	expiredAccounts(t, 0)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) }))
+	t.Cleanup(srv.Close)
+	oldP := profileURL
+	profileURL = srv.URL
+	t.Cleanup(func() { profileURL = oldP })
+	c := &Creds{AccessToken: "a", RefreshToken: "r", Scopes: []string{"user:inference"}}
+	_, err := liveProfile("x@example.com", c, nil)
+	if err == nil || errors.Is(err, errNeedsLogin) || !errors.Is(err, errDarkWake) {
+		t.Fatalf("err = %v, want a try-again error wrapping errDarkWake", err)
 	}
 }

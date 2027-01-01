@@ -461,7 +461,7 @@ func refreshCreds(c *Creds) error {
 	// Cloudflare in front of platform.claude.com fingerprints the UA:
 	// generic script UAs get 403/1010 or instant 429; the CLI UA passes.
 	req.Header.Set("User-Agent", "claude-cli/"+claudeVersion()+" (external, cli)")
-	resp, err := (&http.Client{Timeout: refreshTimeout}).Do(req)
+	resp, err := (&http.Client{Timeout: refreshTimeLeft()}).Do(req)
 	if err != nil {
 		return fmt.Errorf("token refresh: %w", err)
 	}

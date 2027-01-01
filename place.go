@@ -311,6 +311,8 @@ func liveProfile(email string, creds *Creds, fallbackScopes []string) (oauthProf
 			prof, err = fetchProfile(creds.AccessToken)
 		} else if refreshRejected(rerr) {
 			return prof, needsLogin(email, fmt.Sprintf("%s's stored token does not work (%v; refresh: %v)", email, err, rerr))
+		} else if errors.Is(rerr, errDarkWake) || errors.Is(rerr, errRefreshBusy) {
+			return prof, fmt.Errorf("could not refresh %s's login now (%w) - try again", email, rerr)
 		}
 	}
 	if err != nil {

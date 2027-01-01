@@ -31,7 +31,8 @@ import (
 	"sync"
 )
 
-const profileURL = "https://api.anthropic.com/api/oauth/profile"
+// profileURL is a var so tests can point it at a fake server.
+var profileURL = "https://api.anthropic.com/api/oauth/profile"
 
 // oauthProfile is what Claude Code keeps in ~/.claude.json's oauthAccount
 // (the parts a login switch must rewrite), plus the subscription/tier fields the
