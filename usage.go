@@ -334,14 +334,11 @@ func collect(acc Account, cur localLogin, fresh bool) AccountResult {
 func fetchUsageActive(acc Account, creds *Creds, active bool) (*UsageResponse, []byte, error) {
 	u, raw, err := fetchUsage(creds.AccessToken)
 	if err != nil && isHTTPStatus(err, 401) && !active && creds.RefreshToken != "" {
-		if rerr := refreshCreds(creds); rerr != nil {
+		if rerr := refreshStored(acc, creds); rerr != nil {
 			if refreshRejected(rerr) {
 				return nil, nil, needsLogin(acc.Email, fmt.Sprintf("%v; refresh also failed: %v - dormant token lapsed", err, rerr))
 			}
-			return nil, nil, fmt.Errorf("%v; refresh also failed: %v", err, rerr)
-		}
-		if werr := writeStoredCreds(acc.key(), creds); werr != nil {
-			return nil, nil, fmt.Errorf("CRITICAL: token rotated but could not be saved: %w", werr)
+			return nil, nil, fmt.Errorf("%v; refresh also failed: %w", err, rerr)
 		}
 		u, raw, err = fetchUsage(creds.AccessToken)
 	}
